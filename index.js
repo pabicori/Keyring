@@ -527,7 +527,7 @@ function renderProfiles(target,index,query,filter){
         }
     }
 }
-function profileTabs(dialog,reset){
+function profileTabs(dialog,reset,startProfiles,loadKeys){
     const keys=dialog.querySelector('#kr-keys');
     const profiles=el('div');
     profiles.id='kr-profiles';
@@ -561,17 +561,17 @@ function profileTabs(dialog,reset){
     }
     input.oninput=select.onchange=draw;
     profiles.querySelector('button').onclick=refresh;
-    left.onclick=()=>show(false);
+    left.onclick=()=>{show(false);if(!keys.querySelector('[role=status]').textContent)loadKeys();};
     right.onclick=()=>show(true);
-    show(false);
+    show(startProfiles);
 }
 
-function openKeyring() {
+function openKeyring(startProfiles=false) {
     if (document.getElementById('kr-dialog')) return;
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.4.0</small></b><button type="button" aria-label="닫기">×</button></header>
+    <header><div class="kr-brand"><img class="kr-image" alt=""><b>Keyring</b></div><button type="button" aria-label="닫기">×</button></header>
     <div id="kr-keys"><p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
     <details id="kr-add"><summary>＋ API 키 등록</summary>
@@ -583,6 +583,7 @@ function openKeyring() {
     <label class="kr-only"><input type="checkbox"> 등록된 키만 표시</label>
     <div role="status"></div><section></section>
     <footer>이력과 별칭은 이 브라우저에만 저장되며 같은 주소의 다른 사용자와 공유될 수 있어요. <button type="button" class="menu_button">이력 삭제</button></footer></div>`;
+    d.querySelector('.kr-image').src=artwork('keyring.webp');
     const [close,search,all,add,clearLog]=d.querySelectorAll('button');
     const input=d.querySelector('input'), results=d.querySelector('section'),status=d.querySelector('[role=status]');
     const panel=d.querySelector('#kr-add'),select=panel.querySelector('select');
@@ -659,18 +660,34 @@ function openKeyring() {
     all.onclick=()=>{setOnly(false);render(false);};
     input.onkeydown=e=>{if(e.key==='Enter') search.click();};
     d.onclose=()=>{run++;input.value='';secret.value='';d.remove();};
-    profileTabs(d,()=>{input.value='';secret.value='';panel.open=false;});
+    profileTabs(d,()=>{input.value='';secret.value='';panel.open=false;},startProfiles,()=>render(false));
     document.body.append(d);
     d.showModal();
-    render(false);
+    if(!startProfiles)render(false);
+}
+function artwork(name){
+    return new URL(name,import.meta.url).href;
 }
 jQuery(()=>{
     window.STKeyringV2=Object.freeze({recordUse,currentSelection});
-    if (document.getElementById('kr-open')) return;
-    const btn=el('button',' 열쇠고리 · Keyring','menu_button');
-    btn.id='kr-open';
-    btn.prepend(el('i',null,'fa-solid fa-key'));
-    btn.type='button';
-    btn.onclick=openKeyring;
-    document.getElementById('extensions_settings')?.append(btn);
+    if (document.getElementById('kr-settings')) return;
+    const wrapper=el('div');
+    wrapper.id='kr-settings';
+    wrapper.innerHTML=`
+        <div class="inline-drawer">
+            <div class="inline-drawer-toggle inline-drawer-header">
+                <b class="kr-brand"><span class="kr-mini" aria-hidden="true"></span>Keyring</b>
+                <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+            </div>
+            <div class="inline-drawer-content">
+                <div class="kr-launch">
+                    <button type="button" class="menu_button" id="kr-open">API 키 관리</button>
+                    <button type="button" class="menu_button" id="kr-open-profiles">연결 프로필 조회</button>
+                </div>
+            </div>
+        </div>`;
+    wrapper.querySelector('.kr-mini').style.backgroundImage='url("'+artwork('keyring-mini.webp')+'")';
+    wrapper.querySelector('#kr-open').onclick=()=>openKeyring();
+    wrapper.querySelector('#kr-open-profiles').onclick=()=>openKeyring(true);
+    document.getElementById('extensions_settings')?.append(wrapper);
 });

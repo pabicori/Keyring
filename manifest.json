@@ -1,7 +1,7 @@
 {
   "display_name": "열쇠고리 · Keyring",
   "author": "Keyring",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "loading_order": 99,
   "requires": [],
   "optional": [],

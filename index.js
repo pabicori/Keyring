@@ -36,18 +36,14 @@ function inventory(query,stats={}) {
     stats.fields=0;
     stats.unavailable=0;
     const groups=new Map();
-    const installed=extensionNames.filter(n=>n.startsWith('third-party/')).map(n=>{
-        const dir=n.split('/').pop();
-        return {dir,label:getExtensionManifest(n)?.display_name || dir};
-    });
     const settings=SillyTavern.getContext().extensionSettings;
     const builtin=new Set(extensionNames.filter(n=>!n.includes('/')).map(normalize));
     for (const [root,data] of Object.entries(settings)) {
         if (!data || typeof data!=='object' || ['connectionManager','disabledExtensions','variables','quickReplyV2'].includes(root)) continue;
-        const matches=installed.filter(x=>[x.dir,x.label].some(name=>shortName(name)===shortName(root) && shortName(root)));
+        const matches=ownerMatches(root);
         if (!matches.length && builtin.has(normalize(root))) continue;
         stats.checked++;
-        const owner=matches.length===1?matches[0].label:'확장 미확인';
+        const owner=matches.length===1?(getExtensionManifest(matches[0])?.display_name||matches[0].split('/').pop()):'확장 미확인';
         const seen=new WeakSet();
         function visit(obj,path) {
             if (path.length>8 || seen.has(obj)) return;
@@ -203,7 +199,7 @@ async function matchRegistered(rows,reg,query){
     const settings=SillyTavern.getContext().extensionSettings;
     for(const [root,data] of Object.entries(settings)){
         if(['connectionManager','disabledExtensions','variables','quickReplyV2'].includes(root))continue;
-        const matches=extensionNames.filter(n=>n.startsWith('third-party/') && [n.split('/').pop(),getExtensionManifest(n)?.display_name||''].some(s=>shortName(s)&&shortName(s)===shortName(root)));
+        const matches=ownerMatches(root);
         const owner=matches.length===1?(getExtensionManifest(matches[0])?.display_name||matches[0].split('/').pop()):'확장 미확인 · '+root;
         visit(data,owner,0,new WeakSet());
     }
@@ -213,6 +209,84 @@ async function matchRegistered(rows,reg,query){
         const entries=rows.get(id).entries;
         for(const label of labels) if(!entries.has(label)) entries.set(label,new Set());
     }
+}
+
+const adapters=[
+    ['charmM','참메모리','charm-memory',[['connectionProfileId','기본'],['askProfileId','질문']]],
+    ['cue-card','큐카드 (Cue Card)','cueCard',[['judgeProfile','판정']]],
+    ['chatsy-phone','Chatsy Phone','chatsy-phone',[['connectionProfileId','기본'],['translationProfileId','번역']]],
+    ['SillyTavern-CT','Peek 👀','peek',[['profileId','번역']]],
+    ['Ghostpen','고스트펜','ghostpen',[['profileId','대필']]],
+    ['ttottonsfw','🔞또또NSFW','ttotto-nsfw',[['refineProfileId','정제']]],
+    ['ttotto-n-sfw','또또(N)SFW','ttotto-unified',[['engines.sfw.refineProfileId','SFW 정제'],['engines.nsfw.refineProfileId','NSFW 정제']]],
+    ['ttotto','🌀또또','ttotto',[['smartProfileId','스마트'],['dragAiProfile','드래그 보조']]],
+];
+function installedAdapter(dir,label){
+    return extensionNames.find(n=>n.startsWith('third-party/') && n.split('/').pop().toLowerCase()===dir.toLowerCase())
+        ||extensionNames.find(n=>n.startsWith('third-party/') && getExtensionManifest(n)?.display_name===label);
+}
+function ownerMatches(root){
+    const adapter=adapters.find(a=>a[2]===root);
+    if(adapter){
+        const n=installedAdapter(...adapter);
+        return n?[n]:[];
+    }
+    return extensionNames.filter(n=>n.startsWith('third-party/') && [n.split('/').pop(),getExtensionManifest(n)?.display_name||''].some(s=>shortName(s)&&shortName(s)===shortName(root)));
+}
+async function adapterLinks(rows,query,only){
+    const settings=SillyTavern.getContext().extensionSettings;
+    const profiles=settings.connectionManager?.profiles||[];
+    const links=[];
+    for(const [dir,label,root,fields] of adapters){
+        const n=installedAdapter(dir,label);
+        if(!n)continue;
+        const owner=getExtensionManifest(n)?.display_name||dir;
+        const data=root==='chatsy-phone'?(globalThis.__chatsyPhoneCache || (settings[root]?._movedToFile?null:settings[root])):settings[root];
+        for(const [path,role] of fields){
+            const id=path.split('.').reduce((a,k)=>a?.[k],data);
+            if(!id || id==='off')continue;
+            const profile=profiles.find(p=>p.id===id);
+            const line=owner+' · '+role+' → '+(profile?.name||'프로필 미확인')+(profile?.preset?' → '+profile.preset:'');
+            links.push({line,ref:profile?.['secret-id']||profile?.secretId});
+            if(profile && profiles.filter(p=>p.name===profile.name).length===1){
+                for(const r of rows.values()) if(r.entries.has('연결 프로필 · '+profile.name)){
+                    (r.links??=[]).push(line);
+                }
+            }
+        }
+        // Separate stores are compared only against a user-supplied or registered key.
+        if(!query && ![...rows.values()].some(r=>r.registered))continue;
+        async function compare(value,service,source) {
+            if(typeof value!=='string')return;
+            const key=value.trim();
+            if(key.length<8 || (query && key!==query) || /[\s*•]/.test(key))return;
+            if(!query && ![...rows.values()].some(r=>r.registered && r.mask===key.slice(-4)))return;
+            const id=await aliasId(key);
+            if(!id)return;
+            if(query && !only && !rows.has(id))rows.set(id,{id,mask:key.slice(-4),entries:new Map(),uses:[]});
+            const row=rows.get(id);
+            if(!row || (!query && !row.registered))return;
+            if(!row.entries.has(owner))row.entries.set(owner,new Set());
+            row.entries.get(owner).add(service);
+            (row.links??=[]).push(owner+' · '+source);
+        }
+        try{
+            if(root==='charm-memory'){
+                await compare(data?.jevKey,'TypeSafe Jev','Jev 설정');
+                await compare(data?.embeddingApiKey,'Google API','임베딩 설정');
+            }
+            if(root==='chatsy-phone' && data){
+                const [value,source]=[[data.jev?.key,'자체 설정'],[settings['charm-memory']?.jevKey,'참메모리 참조'],[settings.gateSlot?.jevKey,'gateSlot 참조']].find(([v])=>typeof v==='string' && v.trim())||[];
+                await compare(value,'TypeSafe Jev','Jev · '+source+(data.jev?.enabled===true?'':' (꺼짐)'));
+            }
+            if(root==='ttotto'){
+                for(const [provider,service] of [['typesafe','TypeSafe Jev'],['nanogpt','NanoGPT']]){
+                    await compare(localStorage.getItem('ttotto.'+provider+'Key'),service,service+' · 브라우저 저장'+((data?.jevProvider||'typesafe')===provider?' (선택됨)':''));
+                }
+            }
+        }catch{ /* Unavailable local storage must not block the other adapters. */ }
+    }
+    return links;
 }
 
 async function collect(query,stats,only=false){
@@ -238,7 +312,9 @@ async function collect(query,stats,only=false){
         rows.get(id).registered=info;
     }
     if(reg.size && globalThis.crypto?.subtle)await matchRegistered(rows,reg,query);
-    return {refs,items:[...rows.values()].filter(r=>!only||r.registered).sort((a,b)=>(b.uses[0]?.at||0)-(a.uses[0]?.at||0))};
+    const profileLinks=await adapterLinks(rows,query,only);
+    for(const {ref,line} of profileLinks) if(ref&&refs.has(ref))refs.get(ref).add(line);
+    return {refs,profileLinks,items:[...rows.values()].filter(r=>!only||r.registered).sort((a,b)=>(b.uses[0]?.at||0)-(a.uses[0]?.at||0))};
 }
 function showUses(item,uses){
     if(!uses.length){item.append(el('small','확인된 호출 이력 없음'));return;}
@@ -334,7 +410,7 @@ function openKeyring() {
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.1.0</small></b><button type="button" aria-label="닫기">×</button></header>
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.2.0</small></b><button type="button" aria-label="닫기">×</button></header>
     <p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
     <details id="kr-add"><summary>＋ API 키 등록</summary>
@@ -380,11 +456,26 @@ function openKeyring() {
         input.value='';
         if (filter&&!query) {status.textContent='검색할 키를 입력하세요.';return;}
         const stats={};
-        const {items,refs}=await collect(query,stats,!filter&&only.checked);
+        const {items,refs,profileLinks}=await collect(query,stats,!filter&&only.checked);
         if(seq!==run || !d.open) return;
         status.textContent=filter?(items.length?'일치하는 키':'일치하는 이력 또는 등록 정보가 없어요.'):'API 키별 조회 · '+items.length+'개';
         if(!items.length) results.append(el('p','확장 설정 묶음 '+stats.checked+'개 확인 · 연동 전 호출 및 서버 키 원문은 조회할 수 없어요.'));
-        items.forEach((r,i)=>results.append(card(r.mask,r.entries,r.id,i+1,r.uses,r.registered,()=>render(false))));
+        items.forEach((r,i)=>{
+            const article=card(r.mask,r.entries,r.id,i+1,r.uses,r.registered,()=>render(false));
+            if(r.links?.length){
+                const info=el('div',null,'kr-use');
+                for(const line of r.links)info.append(el('small',line));
+                article.querySelector('.kr-title').after(info);
+            }
+            results.append(article);
+        });
+        if(!filter && !only.checked && profileLinks.length){
+            const box=el('details');
+            box.append(el('summary','확장별 지정 프로필 · '+profileLinks.length+'개'));
+            box.append(el('small','설정 기준입니다. 실제 호출이나 키 일치를 의미하지 않아요.'));
+            for(const {line} of profileLinks)box.append(el('div',line,'kr-line'));
+            results.append(box);
+        }
         if(!filter && !only.checked && refs.size){
             const panel=el('details');
             panel.append(el('summary','서버 키 참조 '+refs.size+'개 · 원문 대조 불가'));

@@ -22,3 +22,9 @@
 #kr-dialog article summary{cursor:pointer;font-size:.9em;overflow-wrap:anywhere;padding:5px 0}
 #kr-dialog article details:last-child{border-top:1px solid #8885;padding-top:5px}
 #kr-dialog .kr-use{border-left:3px solid #20bf82;padding:5px 9px;margin:8px 0;overflow-wrap:anywhere} #kr-dialog footer button{margin-top:8px}
+#kr-add{margin:14px 0;padding:10px;border:1px solid #8886;border-radius:10px}
+#kr-add summary{cursor:pointer;font-weight:600}
+#kr-dialog #kr-add input,#kr-dialog #kr-add select{display:block;width:100%;box-sizing:border-box;margin:8px 0}
+#kr-dialog .kr-only{display:flex;align-items:center;gap:7px}
+#kr-dialog .kr-only input{width:18px;flex:none}
+#kr-dialog article details+.kr-row,#kr-dialog #kr-add button{margin-top:10px}

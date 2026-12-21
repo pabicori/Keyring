@@ -159,7 +159,63 @@ function addBindings(groups,query) {
     }
     return refs;
 }
-async function collect(query,stats){
+const registerKey='keyring.registry.v1';
+function registry(){
+    try {return new Map(JSON.parse(localStorage.getItem(registerKey)||'[]'));} catch {return new Map();}
+}
+async function register(key,service,alias){
+    key=key.trim();
+    if(key.length<8 || /[\s*•]/.test(key)) throw Error('마스킹되지 않은 전체 키를 입력하세요.');
+    if(alias && (alias.includes(key)||/^(sk-|AIza|gsk_|github_pat_|ghp_)/i.test(alias))) throw Error('별칭에 키를 넣지 마세요.');
+    const id=await aliasId(key);
+    if(!id) throw Error('HTTPS 또는 localhost에서 등록해 주세요.');
+    const reg=registry();
+    if(reg.has(id)) return false;
+    reg.set(id,{mask:key.slice(-4),service});
+    localStorage.setItem(registerKey,JSON.stringify([...reg]));
+    if(alias) localStorage.setItem(id,alias);
+    return true;
+}
+function unregister(id){
+    const reg=registry();
+    reg.delete(id);
+    localStorage.setItem(registerKey,JSON.stringify([...reg]));
+    localStorage.removeItem(id);
+}
+async function matchRegistered(rows,reg,query){
+    const pending=new Map();
+    const masks=new Set([...reg.values()].map(r=>r.mask));
+    function visit(obj,label,depth,seen) {
+        if(!obj||typeof obj!=='object'||depth>8||seen.has(obj))return;
+        seen.add(obj);
+        for(const [field,desc] of Object.entries(Object.getOwnPropertyDescriptors(obj))){
+            if(/^(history|messages|chats|logs|cache|prompts?|templates|characters|prompt_order|content)$/i.test(field))continue;
+            const v=desc.value;
+            if(typeof v==='object') visit(v,label,depth+1,seen);
+            if(typeof v!=='string'||v.length<8)continue;
+            const value=v.trim();
+            if(!masks.has(value.slice(-4)) || (query && query!==value) || /\s/.test(value))continue;
+            if(!pending.has(value))pending.set(value,new Set());
+            pending.get(value).add(label);
+        }
+    }
+    for(const {kind,name,obj} of bindings())visit(obj,kind+' · '+name,0,new WeakSet());
+    const settings=SillyTavern.getContext().extensionSettings;
+    for(const [root,data] of Object.entries(settings)){
+        if(['connectionManager','disabledExtensions','variables','quickReplyV2'].includes(root))continue;
+        const matches=extensionNames.filter(n=>n.startsWith('third-party/') && [n.split('/').pop(),getExtensionManifest(n)?.display_name||''].some(s=>shortName(s)&&shortName(s)===shortName(root)));
+        const owner=matches.length===1?(getExtensionManifest(matches[0])?.display_name||matches[0].split('/').pop()):'확장 미확인 · '+root;
+        visit(data,owner,0,new WeakSet());
+    }
+    for(const [candidate,labels] of pending){
+        const id=await aliasId(candidate);
+        if(!reg.has(id)||!rows.has(id))continue;
+        const entries=rows.get(id).entries;
+        for(const label of labels) if(!entries.has(label)) entries.set(label,new Set());
+    }
+}
+
+async function collect(query,stats,only=false){
     const groups=inventory(query,stats);
     const refs=addBindings(groups,query);
     const rows=new Map();
@@ -175,7 +231,14 @@ async function collect(query,stats){
         if(!rows.has(use.id)) rows.set(use.id,{id:use.id,mask:use.mask,entries:new Map(),uses:[]});
         rows.get(use.id).uses.push(use);
     }
-    return {refs,items:[...rows.values()].sort((a,b)=>(b.uses[0]?.at||0)-(a.uses[0]?.at||0))};
+    const reg=registry();
+    for(const [id,info] of reg){
+        if(query && target!==id)continue;
+        if(!rows.has(id))rows.set(id,{id,mask:info.mask,entries:new Map(),uses:[]});
+        rows.get(id).registered=info;
+    }
+    if(reg.size && globalThis.crypto?.subtle)await matchRegistered(rows,reg,query);
+    return {refs,items:[...rows.values()].filter(r=>!only||r.registered).sort((a,b)=>(b.uses[0]?.at||0)-(a.uses[0]?.at||0))};
 }
 function showUses(item,uses){
     if(!uses.length){item.append(el('small','확인된 호출 이력 없음'));return;}
@@ -195,17 +258,18 @@ function showUses(item,uses){
     if(uses.length>1) item.append(details);
 }
 
-function card(mask,entries,id,number,uses=[]) {
+function card(mask,entries,id,number,uses=[],registered=null,refresh=null) {
     const item=el('article');
     const services=[...new Set([...entries.values()].flatMap(set=>[...set]).concat(uses.map(u=>u.service)))].filter(x=>x!=='제공업체 미확인');
     const title=el('div',null,'kr-title');
-    title.append(el('strong',services.join(' / ')||'제공업체 미확인'),el('code','••••'+mask));
+    title.append(el('strong',registered?.service||services.join(' / ')||'제공업체 미확인'),el('code','••••'+mask));
     const linked=[...entries.keys()].filter(x=>/^(연결 프로필|프리셋) · /.test(x));
     const owners=[...entries.keys()].filter(x=>!x.startsWith('확장 미확인 · ')&&!linked.includes(x));
     const unknown=[...entries.keys()].filter(x=>x.startsWith('확장 미확인 · '));
     const list=el('ul');
     for (const owner of owners) list.append(el('li',owner));
     item.append(title);
+    if(registered && !entries.size)item.append(el('small','현재 설정에서 일치하는 사용처를 찾지 못했어요.'));
     showUses(item,uses);
     for (const link of linked) item.append(el('div','직접 등록 · '+link,'kr-line'));
     if(owners.length) item.append(el('div','등록된 확장 '+owners.length+'개','kr-count'),list);
@@ -233,7 +297,7 @@ function card(mask,entries,id,number,uses=[]) {
     const caption=el('summary',name.value?'별칭 · '+name.value:'별칭 설정');
     function update(value) {
         try {
-            if (value && (inventory(value).size || /^(sk-|AIza|gsk_|github_pat_|ghp_)/i.test(value))) {
+            if (value && ([...registry().values()].some(r=>value.length>=8 && value.endsWith(r.mask)) || inventory(value).size || /^(sk-|AIza|gsk_|github_pat_|ghp_)/i.test(value))) {
                 msg.textContent='별칭에는 API 키를 입력할 수 없어요.';
                 name.value='';
                 return;
@@ -251,6 +315,18 @@ function card(mask,entries,id,number,uses=[]) {
     row.append(name,save,clear);
     editor.append(caption,row,msg);
     item.append(editor);
+    if(registered){
+        const actions=el('div',null,'kr-row');
+        const again=el('button','다시 조회','menu_button');
+        const remove=el('button','등록 해제','menu_button');
+        again.onclick=refresh;
+        remove.onclick=()=>{
+            if(!confirm('키링 등록과 별칭만 지웁니다. 다른 확장의 키와 사용 이력은 유지됩니다.'))return;
+            unregister(id);refresh();
+        };
+        actions.append(again,remove);
+        item.append(actions);
+    }
     return item;
 }
 function openKeyring() {
@@ -258,13 +334,44 @@ function openKeyring() {
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.0.0</small></b><button type="button" aria-label="닫기">×</button></header>
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.1.0</small></b><button type="button" aria-label="닫기">×</button></header>
     <p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
+    <details id="kr-add"><summary>＋ API 키 등록</summary>
+    <select class="text_pole" aria-label="제공업체"><option value="">자동 추정</option></select>
+    <input type="password" class="text_pole" autocomplete="off" aria-label="등록할 API 키" placeholder="등록할 전체 키">
+    <input class="text_pole" maxlength="48" autocomplete="off" aria-label="등록 별칭" placeholder="별칭 (선택)">
+    <small>키 원문은 저장하지 않아요. 별칭에는 키를 넣지 마세요.</small>
+    <button class="menu_button">등록하고 조회</button></details>
+    <label class="kr-only"><input type="checkbox"> 등록된 키만 표시</label>
     <div role="status"></div><section></section>
     <footer>이력과 별칭은 이 브라우저에만 저장되며 같은 주소의 다른 사용자와 공유될 수 있어요. <button type="button" class="menu_button">이력 삭제</button></footer>`;
-    const [close,search,all,clearLog]=d.querySelectorAll('button');
+    const [close,search,all,add,clearLog]=d.querySelectorAll('button');
     const input=d.querySelector('input'), results=d.querySelector('section'),status=d.querySelector('[role=status]');
+    const panel=d.querySelector('#kr-add'),select=panel.querySelector('select');
+    const [secret,nickname]=panel.querySelectorAll('input');
+    const only=d.querySelector('input[type=checkbox]');
+    for(const label of new Set([...known.map(x=>x[1]),'기타']))select.add(new Option(label,label));
+    try{only.checked=localStorage.getItem('keyring.only')==='1';}catch{}
+    function setOnly(on){
+        only.checked=on;
+        try{localStorage.setItem('keyring.only',on?'1':'0');}catch{}
+    }
+    only.onchange=()=>{setOnly(only.checked);render(false);};
+    panel.ontoggle=()=>{if(!panel.open)secret.value='';};
+    add.onclick=async()=>{
+        add.disabled=true;
+        const key=secret.value;
+        secret.value='';
+        try{
+            const created=await register(key,select.value,nickname.value.trim());
+            nickname.value='';select.value='';panel.open=false;
+            setOnly(true);
+            await render(false);
+            status.textContent=(created?'등록했어요. ':'이미 등록된 키예요. ')+status.textContent;
+        }catch(e){status.textContent=e instanceof DOMException?'브라우저 저장 권한을 확인하세요.':e.message;}
+        finally{add.disabled=false;}
+    };
     let run=0;
     async function render(filter) {
         const seq=++run;
@@ -273,12 +380,12 @@ function openKeyring() {
         input.value='';
         if (filter&&!query) {status.textContent='검색할 키를 입력하세요.';return;}
         const stats={};
-        const {items,refs}=await collect(query,stats);
+        const {items,refs}=await collect(query,stats,!filter&&only.checked);
         if(seq!==run || !d.open) return;
         status.textContent=filter?(items.length?'일치하는 키':'일치하는 이력 또는 등록 정보가 없어요.'):'API 키별 조회 · '+items.length+'개';
         if(!items.length) results.append(el('p','확장 설정 묶음 '+stats.checked+'개 확인 · 연동 전 호출 및 서버 키 원문은 조회할 수 없어요.'));
-        items.forEach((r,i)=>results.append(card(r.mask,r.entries,r.id,i+1,r.uses)));
-        if(!filter && refs.size){
+        items.forEach((r,i)=>results.append(card(r.mask,r.entries,r.id,i+1,r.uses,r.registered,()=>render(false))));
+        if(!filter && !only.checked && refs.size){
             const panel=el('details');
             panel.append(el('summary','서버 키 참조 '+refs.size+'개 · 원문 대조 불가'));
             let n=0;
@@ -296,9 +403,9 @@ function openKeyring() {
     clearLog.onclick=()=>{if(confirm('이 브라우저의 키 사용 이력을 모두 삭제할까요? 별칭은 유지됩니다.')){localStorage.removeItem(logKey);render(false);}};
     close.onclick=()=>d.close();
     search.onclick=()=>render(true);
-    all.onclick=()=>render(false);
+    all.onclick=()=>{setOnly(false);render(false);};
     input.onkeydown=e=>{if(e.key==='Enter') search.click();};
-    d.onclose=()=>{run++;input.value='';d.remove();};
+    d.onclose=()=>{run++;input.value='';secret.value='';d.remove();};
     document.body.append(d);
     d.showModal();
     render(false);

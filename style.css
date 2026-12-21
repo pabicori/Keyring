@@ -13,3 +13,11 @@
 #kr-dialog [role=status],#kr-dialog footer{margin-top:15px}
 #kr-dialog article small{display:block}
 #kr-dialog [role=status],#kr-dialog strong{color:inherit;font-weight:600}
+#kr-dialog .kr-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:1.08em;overflow-wrap:anywhere}
+#kr-dialog .kr-title strong::before{content:"";display:inline-block;width:.78em;height:.78em;border-radius:50%;background:#20bf82;margin-right:8px}
+#kr-dialog .kr-title code{background:#8883;border-radius:7px;padding:2px 8px;color:inherit;font-size:.92em;letter-spacing:.05em}
+#kr-dialog .kr-count{margin:9px 0 5px}
+#kr-dialog article ul{list-style:disc outside;padding-left:1.5em;margin:6px 0 12px;overflow-wrap:anywhere}
+#kr-dialog article li{margin:5px 0}
+#kr-dialog article summary{cursor:pointer;font-size:.9em;overflow-wrap:anywhere;padding:5px 0}
+#kr-dialog article details:last-child{border-top:1px solid #8885;padding-top:5px}

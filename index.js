@@ -212,6 +212,13 @@ async function matchRegistered(rows,reg,query){
 }
 
 const adapters=[
+    ['lorebook-triage','Jev Lorebook','jevLorebook',[['convertProfileId','변환']]],
+    ['st-StoryIdeas','Story Ideas','st-StoryIdeas',[['connectionProfileId','아이디어 생성']]],
+    ['peaches-cream-core-2','Peaches & Cream Core','peaches-cream-core',[]],
+    ['SillyTavern-WorldInfoInfo','WorldInfo Info (Sloth)',null,[]],
+    ['in_tr','알잘딱깔센','inputTranslator',[['profileId','입력 번역·컴파일']]],
+    ['lore-manager','로어북 매니저','simple-lorebook',[['profileId','로어북 번역']]],
+    ['verba','베르바','verba',[['profileId','번역 A'],['fallbackProfileId','번역 B'],['thirdProfileId','번역 C']]],
     ['charmM','참메모리','charm-memory',[['connectionProfileId','기본'],['askProfileId','질문']]],
     ['cue-card','큐카드 (Cue Card)','cueCard',[['judgeProfile','판정']]],
     ['chatsy-phone','Chatsy Phone','chatsy-phone',[['connectionProfileId','기본'],['translationProfileId','번역']]],
@@ -242,7 +249,15 @@ async function adapterLinks(rows,query,only){
         if(!n)continue;
         const owner=getExtensionManifest(n)?.display_name||dir;
         const data=root==='chatsy-phone'?(globalThis.__chatsyPhoneCache || (settings[root]?._movedToFile?null:settings[root])):settings[root];
+        const mode = root==='st-StoryIdeas' && data?.apiSource==='main' ? '현재 메인 연결'
+            : root==='simple-lorebook' && data?.translationProvider==='google' ? 'Google 번역'
+            : root==='verba' && data?.translationEngine==='google-free' ? 'Google 무료 번역'
+            : root==='jevLorebook' && data && !data.convertProfileId ? '변환 · 현재 메인 연결'
+            : root==='peaches-cream-core' ? '일반 생성 · 실리태번 현재 연결'
+            : dir==='SillyTavern-WorldInfoInfo' ? '표시 기능 · 별도 키 및 지정 프로필 미확인' : '';
+        if(mode) links.push({line:owner+' → '+mode});
         for(const [path,role] of fields){
+            if(mode) continue;
             const id=path.split('.').reduce((a,k)=>a?.[k],data);
             if(!id || id==='off')continue;
             const profile=profiles.find(p=>p.id===id);
@@ -271,6 +286,9 @@ async function adapterLinks(rows,query,only){
             (row.links??=[]).push(owner+' · '+source);
         }
         try{
+            if(root==='jevLorebook'){
+                await compare(data?.jevApiKey,'TypeSafe Jev','로어북 판정 · 직접 설정'+(data?.enabled===false?' (꺼짐)':''));
+            }
             if(root==='charm-memory'){
                 await compare(data?.jevKey,'TypeSafe Jev','Jev 설정');
                 await compare(data?.embeddingApiKey,'Google API','임베딩 설정');
@@ -410,7 +428,7 @@ function openKeyring() {
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.2.0</small></b><button type="button" aria-label="닫기">×</button></header>
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.3.0</small></b><button type="button" aria-label="닫기">×</button></header>
     <p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
     <details id="kr-add"><summary>＋ API 키 등록</summary>
@@ -459,7 +477,8 @@ function openKeyring() {
         const {items,refs,profileLinks}=await collect(query,stats,!filter&&only.checked);
         if(seq!==run || !d.open) return;
         status.textContent=filter?(items.length?'일치하는 키':'일치하는 이력 또는 등록 정보가 없어요.'):'API 키별 조회 · '+items.length+'개';
-        if(!items.length) results.append(el('p','확장 설정 묶음 '+stats.checked+'개 확인 · 연동 전 호출 및 서버 키 원문은 조회할 수 없어요.'));
+        if(!items.length && !only.checked && !filter && profileLinks.length) results.append(el('p','키가 직접 등록되지 않은 연결은 아래 확장별 연결 방식에서 확인하세요.'));
+        else if(!items.length) results.append(el('p','확장 설정 묶음 '+stats.checked+'개 확인 · 연동 전 호출 및 서버 키 원문은 조회할 수 없어요.'));
         items.forEach((r,i)=>{
             const article=card(r.mask,r.entries,r.id,i+1,r.uses,r.registered,()=>render(false));
             if(r.links?.length){
@@ -471,7 +490,7 @@ function openKeyring() {
         });
         if(!filter && !only.checked && profileLinks.length){
             const box=el('details');
-            box.append(el('summary','확장별 지정 프로필 · '+profileLinks.length+'개'));
+            box.append(el('summary','확장별 연결 방식 · '+profileLinks.length+'개'));
             box.append(el('small','설정 기준입니다. 실제 호출이나 키 일치를 의미하지 않아요.'));
             for(const {line} of profileLinks)box.append(el('div',line,'kr-line'));
             results.append(box);

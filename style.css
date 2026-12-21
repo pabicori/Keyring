@@ -1,0 +1,14 @@
+#kr-open,#kr-dialog button{width:auto;white-space:nowrap;cursor:pointer;margin:0}
+#kr-open{margin:6px 0;gap:8px}
+#kr-dialog{width:min(490px,94vw);max-height:85dvh;overflow:auto;padding:18px;box-sizing:border-box;background:var(--SmartThemeBlurTintColor,#212126);color:var(--SmartThemeBodyColor,#eee);border:1px solid #8886;border-radius:18px;backdrop-filter:blur(24px);text-align:left}
+#kr-dialog::backdrop{background:#0008}
+#kr-dialog header,#kr-dialog .kr-row,#kr-dialog .kr-line{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#kr-dialog header{font-size:1.15em}
+#kr-dialog header button{background:none;border:0;font-size:24px;color:inherit}
+#kr-dialog i,#kr-dialog strong,#kr-dialog [role=status]{color:#e9b862}
+#kr-dialog input{width:0;min-width:0;flex:1;margin:0;padding:9px;font-size:16px}
+#kr-dialog p,#kr-dialog footer,#kr-dialog small{font-size:.85em;opacity:.82;line-height:1.55}
+#kr-dialog article{border:1px solid #8886;padding:13px;border-radius:12px;margin:10px 0;background:#8881}
+#kr-dialog .kr-line{margin:9px 0;overflow-wrap:anywhere;flex-wrap:wrap}
+#kr-dialog [role=status],#kr-dialog footer{margin-top:15px}
+#kr-dialog article small{display:block}

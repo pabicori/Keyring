@@ -1,0 +1,172 @@
+import { extensionNames, getExtensionManifest } from '../../../extensions.js';
+
+const normalize = s => s.toLowerCase().replace(/[^a-z0-9가-힣]/g,'');
+const shortName = s => normalize(s).replace(/^st(?=[a-z])/, '');
+const prefix = 'keyring.v1.';
+const known = [
+    [/typesafe|jev/i,'TypeSafe Jev'], [/openrouter/i,'OpenRouter'],
+    [/gemini|makersuite|googleai/i,'Google Gemini'], [/claude|anthropic/i,'Anthropic'],
+    [/novelai/i,'NovelAI'], [/deepseek/i,'DeepSeek'], [/openai/i,'OpenAI'],
+    [/mistral/i,'Mistral'], [/groq/i,'Groq'], [/xai|grok/i,'xAI'],
+];
+function provider(path,obj,key) {
+    const hints = [path.slice(1).join(' '),obj.provider,obj.apiProvider,obj.source,obj.api_type,path[0]];
+    for (const hint of hints) {
+        if (typeof hint!=='string') continue;
+        const match=known.find(([pattern])=>pattern.test(hint));
+        if (match) return match[1];
+    }
+    if (key.startsWith('sk-ant-')) return 'Anthropic';
+    if (key.startsWith('sk-or-')) return 'OpenRouter';
+    if (key.startsWith('AIza')) return 'Google API';
+    return '제공업체 미확인';
+}
+function inventory(query) {
+    const groups=new Map();
+    const installed=extensionNames.filter(n=>n.startsWith('third-party/')).map(n=>{
+        const dir=n.split('/').pop();
+        return {dir,label:getExtensionManifest(n)?.display_name || dir};
+    });
+    const settings=SillyTavern.getContext().extensionSettings;
+    const builtin=new Set(extensionNames.filter(n=>!n.includes('/')).map(normalize));
+    for (const [root,data] of Object.entries(settings)) {
+        if (!data || typeof data!=='object' || ['connectionManager','disabledExtensions','variables','quickReplyV2'].includes(root)) continue;
+        const matches=installed.filter(x=>[x.dir,x.label].some(name=>shortName(name)===shortName(root) && shortName(root)));
+        if (!matches.length && builtin.has(normalize(root))) continue;
+        const owner=matches.length===1?matches[0].label:'확장 미확인';
+        const seen=new WeakSet();
+        function visit(obj,path) {
+            if (path.length>8 || seen.has(obj)) return;
+            seen.add(obj);
+            for (const [field,desc] of Object.entries(Object.getOwnPropertyDescriptors(obj))) {
+                const val=desc.value;
+                if (val && typeof val==='object') {
+                    if (!/^(history|messages|chats|logs|cache|prompts|templates|characters)$/i.test(field)) visit(val,[...path,field]);
+                    continue;
+                }
+                if (typeof val!=='string') continue;
+                const name=normalize(field);
+                const keyList=path.some(p=>/^(apikeys|api_keys|apiKeys)$/.test(p));
+                if (!/(apikey|apitoken|accesskey)$/.test(name) && !(name==='key' && (obj.provider || known.some(([r])=>r.test(path.join(' '))))) && !(keyList && (Array.isArray(obj)||name==='key'||known.some(([r])=>r.test(name))))) continue;
+                const key=val.trim();
+                if (key.length<8 || /[\s*•]/.test(key) || /^(?:https?:|\{\{|\$\{|undefined|null$)/i.test(key) || (query && key!==query)) continue;
+                if (!groups.has(key)) groups.set(key,new Map());
+                const label=owner==='확장 미확인' ? owner+' · '+root : owner;
+                const service=provider([...path,field],obj,key);
+                const entries=groups.get(key);
+                if (!entries.has(label)) entries.set(label,new Set());
+                entries.get(label).add(service);
+            }
+        }
+        visit(data,[root]);
+    }
+    return groups;
+}
+
+// Persist aliases only. No key material is inserted into card attributes or logs.
+async function aliasId(key) {
+    if (!globalThis.crypto?.subtle) return null;
+    let salt=localStorage.getItem(prefix+'salt');
+    if (!salt) {
+        salt=crypto.randomUUID();
+        localStorage.setItem(prefix+'salt',salt);
+    }
+    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+'|'+key));
+    return prefix+Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+}
+function el(tag,text,cls) {
+    const node=document.createElement(tag);
+    if (text) node.textContent=text;
+    if (cls) node.className=cls;
+    return node;
+}
+function card(mask,entries,id,number) {
+    const item=el('article');
+    const title=el('strong','#'+number+'　•••• '+mask);
+    item.append(title);
+    for (const [owner,services] of entries) {
+        const line=el('div',null,'kr-line');
+        line.append(el('span',owner),el('small',[...services].join(' · ')));
+        item.append(line);
+    }
+    if (!id) {
+        item.append(el('small','별칭 저장은 로컬 저장소가 허용된 HTTPS 또는 localhost에서 지원합니다.'));
+        return item;
+    }
+    const row=el('div',null,'kr-row');
+    const name=el('input',null,'text_pole');
+    name.placeholder='별칭 입력';
+    name.setAttribute('aria-label','키 '+number+' 별칭');
+    name.maxLength=48;
+    name.autocomplete='off';
+    name.value=localStorage.getItem(id)||'';
+    const save=el('button','저장','menu_button');
+    const clear=el('button','삭제','menu_button');
+    const msg=el('small');
+    function update(value) {
+        try {
+            if (value && (inventory(value).size || /^(sk-|AIza|gsk_|github_pat_|ghp_)/i.test(value))) {
+                msg.textContent='별칭에는 API 키를 입력할 수 없어요.';
+                name.value='';
+                return;
+            }
+            if (value) localStorage.setItem(id,value);
+            else localStorage.removeItem(id);
+            name.value=value;
+            msg.textContent=value?'별칭을 저장했어요.':'별칭을 삭제했어요.';
+        } catch { msg.textContent='브라우저 저장소를 확인해 주세요.'; }
+    }
+    save.onclick=()=>update(name.value.trim());
+    clear.onclick=()=>update('');
+    name.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing) save.click();};
+    row.append(name,save,clear);
+    item.append(row,msg);
+    return item;
+}
+function openKeyring() {
+    if (document.getElementById('kr-dialog')) return;
+    const d=el('dialog');
+    d.id='kr-dialog';
+    d.innerHTML=`
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리</b><button type="button" aria-label="닫기">×</button></header>
+    <p>확장 설정에 등록된 키를 묶어서 보여줘요. 실제 호출 여부와 제공업체는 확인이 필요해요.</p>
+    <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
+    <div role="status"></div><section></section>
+    <footer>별칭은 이 브라우저에만 저장돼요. 같은 주소를 쓰는 다른 사용자와 공유될 수 있어요. 서버 비밀 키와 메모리 전용 키는 조회할 수 없어요.</footer>`;
+    const [close,search,all]=d.querySelectorAll('button');
+    const input=d.querySelector('input'), results=d.querySelector('section'),status=d.querySelector('[role=status]');
+    let run=0;
+    async function render(filter) {
+        const seq=++run;
+        results.replaceChildren();
+        const query=filter?input.value.trim():'';
+        input.value='';
+        if (filter&&!query) {status.textContent='검색할 키를 입력하세요.';return;}
+        const groups=inventory(query);
+        status.textContent=filter?(groups.size?'일치하는 키':'일치하는 설정이 없어요.'):'등록된 키 '+groups.size+'개';
+        let count=0;
+        for (const [key,entries] of groups) {
+            let id=null;
+            try {id=await aliasId(key);} catch {}
+            if (seq!==run || !d.open) return;
+            results.append(card(key.slice(-4),entries,id,++count));
+        }
+    }
+    close.onclick=()=>d.close();
+    search.onclick=()=>render(true);
+    all.onclick=()=>render(false);
+    input.onkeydown=e=>{if(e.key==='Enter') search.click();};
+    d.onclose=()=>{run++;input.value='';d.remove();};
+    document.body.append(d);
+    d.showModal();
+    render(false);
+}
+jQuery(()=>{
+    if (document.getElementById('kr-open')) return;
+    const btn=el('button',' 열쇠고리 · Keyring','menu_button');
+    btn.id='kr-open';
+    btn.prepend(el('i',null,'fa-solid fa-key'));
+    btn.type='button';
+    btn.onclick=openKeyring;
+    document.getElementById('extensions_settings')?.append(btn);
+});

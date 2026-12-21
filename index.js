@@ -21,7 +21,20 @@ function provider(path,obj,key) {
     if (key.startsWith('AIza')) return 'Google API';
     return '제공업체 미확인';
 }
-function inventory(query) {
+const serviceName = /^(?:google|gemini|openai|anthropic|claude|openrouter|jev|typesafe|novelai|deepseek|groq|mistral|xai|grok|cohere|vertex|azure|custom)$/;
+function keyField(field,path,obj,matched) {
+    const name=normalize(field).replace(/\d+$/,'');
+    const list=path.slice(1).some(p=>/(?:apikeys|apitokens)$/.test(normalize(p)) || normalize(p)==='keys');
+    if (list && (Array.isArray(obj)||serviceName.test(name)||['key','value','token'].includes(name))) return true;
+    if (/(?:apikey|apitoken|accesskey)$/.test(name)) return true;
+    if (/^api(?:key|token)/.test(name) && serviceName.test(name.replace(/^api(?:key|token)/,''))) return true;
+    if (name.endsWith('key') && serviceName.test(name.slice(0,-3))) return true;
+    return name==='key' && (matched || !!obj.provider || path.some(p=>serviceName.test(normalize(p))));
+}
+function inventory(query,stats={}) {
+    stats.checked=0;
+    stats.fields=0;
+    stats.unavailable=0;
     const groups=new Map();
     const installed=extensionNames.filter(n=>n.startsWith('third-party/')).map(n=>{
         const dir=n.split('/').pop();
@@ -33,6 +46,7 @@ function inventory(query) {
         if (!data || typeof data!=='object' || ['connectionManager','disabledExtensions','variables','quickReplyV2'].includes(root)) continue;
         const matches=installed.filter(x=>[x.dir,x.label].some(name=>shortName(name)===shortName(root) && shortName(root)));
         if (!matches.length && builtin.has(normalize(root))) continue;
+        stats.checked++;
         const owner=matches.length===1?matches[0].label:'확장 미확인';
         const seen=new WeakSet();
         function visit(obj,path) {
@@ -45,11 +59,16 @@ function inventory(query) {
                     continue;
                 }
                 if (typeof val!=='string') continue;
-                const name=normalize(field);
-                const keyList=path.some(p=>/^(apikeys|api_keys|apiKeys)$/.test(p));
-                if (!/(apikey|apitoken|accesskey)$/.test(name) && !(name==='key' && (obj.provider || known.some(([r])=>r.test(path.join(' '))))) && !(keyList && (Array.isArray(obj)||name==='key'||known.some(([r])=>r.test(name))))) continue;
                 const key=val.trim();
-                if (key.length<8 || /[\s*•]/.test(key) || /^(?:https?:|\{\{|\$\{|undefined|null$)/i.test(key) || (query && key!==query)) continue;
+                const recognized=keyField(field,path,obj,matches.length===1);
+                // A user-supplied exact match can identify a custom field without listing its value.
+                if (!recognized && !(query && key===query && matches.length===1)) continue;
+                stats.fields++;
+                if (key.length<8 || /[\s*•]/.test(key) || /^(?:https?:|\{\{|\$\{|undefined|null$)/i.test(key)) {
+                    stats.unavailable++;
+                    continue;
+                }
+                if (query && key!==query) continue;
                 if (!groups.has(key)) groups.set(key,new Map());
                 const label=owner==='확장 미확인' ? owner+' · '+root : owner;
                 const service=provider([...path,field],obj,key);
@@ -128,7 +147,7 @@ function openKeyring() {
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리</b><button type="button" aria-label="닫기">×</button></header>
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>1.0.1</small></b><button type="button" aria-label="닫기">×</button></header>
     <p>확장 설정에 등록된 키를 묶어서 보여줘요. 실제 호출 여부와 제공업체는 확인이 필요해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
     <div role="status"></div><section></section>
@@ -142,8 +161,14 @@ function openKeyring() {
         const query=filter?input.value.trim():'';
         input.value='';
         if (filter&&!query) {status.textContent='검색할 키를 입력하세요.';return;}
-        const groups=inventory(query);
-        status.textContent=filter?(groups.size?'일치하는 키':'일치하는 설정이 없어요.'):'등록된 키 '+groups.size+'개';
+        const stats={};
+        const groups=inventory(query,stats);
+        status.textContent=filter?(groups.size?'일치하는 키':'일치하는 설정이 없어요.'):'조회된 키 '+groups.size+'개';
+        if (!groups.size) {
+            status.textContent=filter?'입력한 키와 일치하는 설정이 없어요.':'조회 가능한 키가 없어요.';
+            results.append(el('p','설정 묶음 '+stats.checked+'개 확인 · 키 후보 '+stats.fields+'개 · 비어 있거나 판별할 수 없는 값 '+stats.unavailable+'개'));
+            results.append(el('p',filter?'저장 위치가 다르거나 설정 이름과 확장 이름이 다르면 조회되지 않을 수 있어요.':'설치된 확장과 이름이 일치하는 설정은 필드 이름이 달라도 키 전체로 검색할 수 있어요.'));
+        }
         let count=0;
         for (const [key,entries] of groups) {
             let id=null;

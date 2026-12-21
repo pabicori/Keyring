@@ -12,3 +12,4 @@
 #kr-dialog .kr-line{margin:9px 0;overflow-wrap:anywhere;flex-wrap:wrap}
 #kr-dialog [role=status],#kr-dialog footer{margin-top:15px}
 #kr-dialog article small{display:block}
+#kr-dialog [role=status],#kr-dialog strong{color:inherit;font-weight:600}

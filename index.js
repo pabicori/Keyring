@@ -212,6 +212,7 @@ async function matchRegistered(rows,reg,query){
 }
 
 const adapters=[
+    ['SuperObjective_KO','SuperObjective 한국어 · Jev','superObjectiveKO',[['plan','목표 생성'],['judge','완료 판정']]],
     ['lorebook-triage','Jev Lorebook','jevLorebook',[['convertProfileId','변환']]],
     ['st-StoryIdeas','Story Ideas','st-StoryIdeas',[['connectionProfileId','아이디어 생성']]],
     ['peaches-cream-core-2','Peaches & Cream Core','peaches-cream-core',[]],
@@ -240,7 +241,7 @@ function ownerMatches(root){
     }
     return extensionNames.filter(n=>n.startsWith('third-party/') && [n.split('/').pop(),getExtensionManifest(n)?.display_name||''].some(s=>shortName(s)&&shortName(s)===shortName(root)));
 }
-async function adapterLinks(rows,query,only){
+async function adapterLinks(rows,query,only,includeDormant=false){
     const settings=SillyTavern.getContext().extensionSettings;
     const profiles=settings.connectionManager?.profiles||[];
     const links=[];
@@ -257,12 +258,20 @@ async function adapterLinks(rows,query,only){
             : dir==='SillyTavern-WorldInfoInfo' ? '표시 기능 · 별도 키 및 지정 프로필 미확인' : '';
         if(mode) links.push({line:owner+' → '+mode});
         for(const [path,role] of fields){
-            if(mode) continue;
+            if(mode){
+                const saved=path.split('.').reduce((a,k)=>a?.[k],data);
+                if(includeDormant && saved && saved!=='off')links.push({id:saved,owner,role,dir:n,dormant:true});
+                continue;
+            }
+            if(root==='superObjectiveKO' && (data?.[path]==='jev' || !data?.[path])){
+                links.push({line:owner+' · '+role+' → '+(data?.[path]==='jev' || (path==='judge' && data?.judge==null)?'TypeSafe Jev 직접 연결':'현재 메인 연결')});
+                continue;
+            }
             const id=path.split('.').reduce((a,k)=>a?.[k],data);
             if(!id || id==='off')continue;
             const profile=profiles.find(p=>p.id===id);
             const line=owner+' · '+role+' → '+(profile?.name||'프로필 미확인')+(profile?.preset?' → '+profile.preset:'');
-            links.push({line,ref:profile?.['secret-id']||profile?.secretId});
+            links.push({line,id,owner,role,dir:n,ref:profile?.['secret-id']||profile?.secretId});
             if(profile && profiles.filter(p=>p.name===profile.name).length===1){
                 for(const r of rows.values()) if(r.entries.has('연결 프로필 · '+profile.name)){
                     (r.links??=[]).push(line);
@@ -423,13 +432,147 @@ function card(mask,entries,id,number,uses=[],registered=null,refresh=null) {
     }
     return item;
 }
+async function profileIndex(){
+    const settings=SillyTavern.getContext().extensionSettings;
+    const cm=settings.connectionManager||{};
+    const profiles=Array.isArray(cm.profiles)?cm.profiles:[];
+    const rows=new Map(profiles.filter(p=>p?.id).map(p=>[p.id,{
+        id:p.id,name:p.name||'이름 없음',model:p.model,api:p.api,preset:p.preset,
+        current:cm.selectedProfile===p.id,owners:new Map(),candidates:new Set(),inactive:new Set(),
+        codex:p.api==='custom' && (p.codexUsage?.model && p.codexUsage.model===p.model ||
+            /^http:\/\/(?:127\.0\.0\.1|localhost):7861\/v1\/?$/i.test(p['api-url']||'')),
+        effort:p.codexUsage?.model===p.model?p.codexUsage?.effort:null
+    }]));
+    const indirect=new Set(),missing=new Set(),disabled=new Set(settings.disabledExtensions||[]);
+    const links=await adapterLinks(new Map(),'',false,true);
+    for(const link of links){
+        if(!link.id){indirect.add(link.line);continue;}
+        const r=rows.get(link.id);
+        const label=link.owner+' · '+link.role;
+        if(!r){missing.add(label);continue;}
+        if(link.dormant){r.inactive.add(label+' (다른 모드 선택됨)');continue;}
+        if(disabled.has(link.dir)||disabled.has(link.dir.split('/').pop())){
+            r.inactive.add(label);continue;
+        }
+        if(!r.owners.has(link.dir))r.owners.set(link.dir,{name:link.owner,roles:new Set()});
+        r.owners.get(link.dir).roles.add(link.role);
+    }
+    // Only ID references in profile fields, never prompts or request payloads.
+    function inspect(obj,owner,skip,depth=0,seen=new WeakSet()){
+        if(!obj||typeof obj!=='object'||depth>6||seen.has(obj))return;
+        seen.add(obj);
+        for(const field of Object.keys(obj)){
+            if(/^(?:chat|history|messages|logs|cache|prompts?|templates|characters|content|examples|prompt_order)$/i.test(field))continue;
+            const value=Object.getOwnPropertyDescriptor(obj,field)?.value;
+            if(value&&typeof value==='object'){
+                if(/profileIds$/i.test(field)&&Array.isArray(value)){
+                    for(const id of value)rows.get(id)?.candidates.add(owner+' · '+field);
+                }else inspect(value,owner,skip,depth+1,seen);
+            }else if(!skip.has(field) && /(?:profile_?id|connection_?profile|profile)$/i.test(field) && rows.has(value)){
+                rows.get(value).candidates.add(owner+' · '+field);
+            }
+        }
+    }
+    for(const [root,data] of Object.entries(settings)){
+        if(['connectionManager','disabledExtensions','variables','quickReplyV2'].includes(root))continue;
+        const adapter=adapters.find(a=>a[2]===root);
+        const matches=ownerMatches(root);
+        if(matches.length!==1)continue;
+        const skip=new Set((adapter?.[3]||[]).map(([path])=>path.split('.').pop()));
+        inspect(data,getExtensionManifest(matches[0])?.display_name||matches[0].split('/').pop(),skip);
+    }
+    for(const {kind,name,obj} of bindings())if(kind==='프리셋')inspect(obj,'프리셋 · '+name,new Set());
+    const items=[...rows.values()];
+    for(const r of items)r.duplicate=items.some(other=>other!==r&&other.name===r.name);
+    items.sort((a,b)=>b.owners.size-a.owners.size||a.name.localeCompare(b.name,'ko'));
+    return {items,indirect,missing};
+}
+function renderProfiles(target,index,query,filter){
+    target.replaceChildren();
+    const matches=s=>String(s).toLowerCase().includes(query.trim().toLowerCase());
+    let count=0;
+    for(const r of index.items){
+        const owners=[...r.owners.values()].map(x=>x.name+' — '+[...x.roles].join(', '));
+        const info=[r.codex?'Codex 연결 추정':r.api,r.model,r.codex&&r.effort?'추론 '+r.effort:'',r.preset?'프리셋 · '+r.preset:''].filter(Boolean);
+        if(filter==='linked'&&!owners.length)continue;
+        if(filter==='none'&&(owners.length||r.candidates.size||r.inactive.size))continue;
+        if(![r.name,r.id,...info,...owners,...r.candidates,...r.inactive].some(matches))continue;
+        count++;
+        const article=el('article');
+        const heading=el('div',null,'kr-profile-title');
+        heading.append(el('strong',r.name));
+        if(r.current)heading.append(el('small','현재 선택'));
+        article.append(heading);
+        if(r.duplicate)article.append(el('small','ID · '+r.id));
+        if(info.length)article.append(el('small',info.join(' · ')));
+        article.append(el('div',owners.length?'지정 확장 '+owners.length+'개':'확인된 지정 확장 없음','kr-count'));
+        if(owners.length){
+            const list=el('ul');
+            for(const text of owners)list.append(el('li',text));
+            article.append(list);
+        }
+        for(const text of r.inactive)article.append(el('small','비활성 지정 · '+text));
+        for(const text of r.candidates)article.append(el('small','ID 일치 후보 · '+text));
+        target.append(article);
+    }
+    target.prepend(el('div','프로필 '+count+' / '+index.items.length+'개','kr-count'));
+    if(filter==='all'){
+        for(const [title,values] of [['프로필을 찾을 수 없는 지정',index.missing],['고정 프로필 외 연결 방식',index.indirect]]){
+            const shown=[...values].filter(matches);
+            if(!shown.length)continue;
+            const box=el('details');
+            box.append(el('summary',title+' · '+shown.length+'개'));
+            for(const value of shown)box.append(el('div',value,'kr-line'));
+            target.append(box);
+        }
+    }
+}
+function profileTabs(dialog,reset){
+    const keys=dialog.querySelector('#kr-keys');
+    const profiles=el('div');
+    profiles.id='kr-profiles';
+    profiles.hidden=true;
+    profiles.innerHTML=`<p>저장된 프로필 ID 기준입니다. 지정 내역이 없어도 메인 연결이나 다른 확장에서 사용할 수 있어요.</p>
+    <div class="kr-row"><input type="search" class="text_pole" aria-label="연결 프로필 검색" placeholder="프로필·확장·모델·프리셋 검색"><button class="menu_button">새로고침</button></div>
+    <select class="text_pole" aria-label="프로필 필터"><option value="all">모든 프로필</option><option value="linked">지정 확장 있음</option><option value="none">확인된 참조 없음</option></select><section></section>`;
+    const tabs=el('div',null,'kr-tabs');
+    const left=el('button','API 키'),right=el('button','연결 프로필');
+    tabs.append(left,right);
+    keys.before(tabs);
+    keys.after(profiles);
+    const input=profiles.querySelector('input'),select=profiles.querySelector('select'),out=profiles.querySelector('section');
+    let index,revision=0;
+    const draw=()=>{if(index)renderProfiles(out,index,input.value,select.value);};
+    async function refresh(){
+        const ticket=++revision;
+        out.textContent='프로필 확인 중…';
+        try{
+            const data=await profileIndex();
+            if(ticket!==revision)return;
+            index=data;draw();
+        }catch{out.textContent='프로필 정보를 불러오지 못했어요. 연결 관리자 설정을 확인하세요.';}
+    }
+    function show(active){
+        keys.hidden=active;
+        profiles.hidden=!active;
+        left.setAttribute('aria-pressed',String(!active));
+        right.setAttribute('aria-pressed',String(active));
+        if(active){reset();refresh();}
+    }
+    input.oninput=select.onchange=draw;
+    profiles.querySelector('button').onclick=refresh;
+    left.onclick=()=>show(false);
+    right.onclick=()=>show(true);
+    show(false);
+}
+
 function openKeyring() {
     if (document.getElementById('kr-dialog')) return;
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.3.0</small></b><button type="button" aria-label="닫기">×</button></header>
-    <p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.4.0</small></b><button type="button" aria-label="닫기">×</button></header>
+    <div id="kr-keys"><p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
     <details id="kr-add"><summary>＋ API 키 등록</summary>
     <select class="text_pole" aria-label="제공업체"><option value="">자동 추정</option></select>
@@ -439,7 +582,7 @@ function openKeyring() {
     <button class="menu_button">등록하고 조회</button></details>
     <label class="kr-only"><input type="checkbox"> 등록된 키만 표시</label>
     <div role="status"></div><section></section>
-    <footer>이력과 별칭은 이 브라우저에만 저장되며 같은 주소의 다른 사용자와 공유될 수 있어요. <button type="button" class="menu_button">이력 삭제</button></footer>`;
+    <footer>이력과 별칭은 이 브라우저에만 저장되며 같은 주소의 다른 사용자와 공유될 수 있어요. <button type="button" class="menu_button">이력 삭제</button></footer></div>`;
     const [close,search,all,add,clearLog]=d.querySelectorAll('button');
     const input=d.querySelector('input'), results=d.querySelector('section'),status=d.querySelector('[role=status]');
     const panel=d.querySelector('#kr-add'),select=panel.querySelector('select');
@@ -516,6 +659,7 @@ function openKeyring() {
     all.onclick=()=>{setOnly(false);render(false);};
     input.onkeydown=e=>{if(e.key==='Enter') search.click();};
     d.onclose=()=>{run++;input.value='';secret.value='';d.remove();};
+    profileTabs(d,()=>{input.value='';secret.value='';panel.open=false;});
     document.body.append(d);
     d.showModal();
     render(false);

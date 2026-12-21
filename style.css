@@ -28,3 +28,12 @@
 #kr-dialog .kr-only{display:flex;align-items:center;gap:7px}
 #kr-dialog .kr-only input{width:18px;flex:none}
 #kr-dialog article details+.kr-row,#kr-dialog #kr-add button{margin-top:10px}
+#kr-dialog [hidden]{display:none!important}
+#kr-dialog .kr-tabs{display:flex;margin-top:12px;padding:4px;background:#8882;border-radius:12px;gap:4px}
+#kr-dialog .kr-tabs button{flex:1;border:none;background:transparent;color:inherit;padding:10px 3px;border-radius:9px;font-size:1em}
+#kr-dialog .kr-tabs [aria-pressed=true]{background:#20bf8233;font-weight:700;box-shadow:inset 0 0 0 1px #20bf8277}
+#kr-profiles{overflow-wrap:anywhere}
+#kr-profiles select{width:100%;margin:10px 0}
+#kr-profiles summary{cursor:pointer;padding:8px 0}
+#kr-profiles .kr-profile-title{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
+#kr-profiles .kr-profile-title small{background:#20bf8229;border-radius:12px;padding:1px 8px}

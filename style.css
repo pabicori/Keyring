@@ -21,3 +21,4 @@
 #kr-dialog article li{margin:5px 0}
 #kr-dialog article summary{cursor:pointer;font-size:.9em;overflow-wrap:anywhere;padding:5px 0}
 #kr-dialog article details:last-child{border-top:1px solid #8885;padding-top:5px}
+#kr-dialog .kr-use{border-left:3px solid #20bf82;padding:5px 9px;margin:8px 0;overflow-wrap:anywhere} #kr-dialog footer button{margin-top:8px}

@@ -1,4 +1,4 @@
-import { extensionNames, getExtensionManifest } from '../../../extensions.js';
+import * as secretStore from '../../../secrets.js'; import { extensionNames, getExtensionManifest } from '../../../extensions.js';
 
 const normalize = s => s.toLowerCase().replace(/[^a-z0-9가-힣]/g,'');
 const shortName = s => normalize(s).replace(/^st(?=[a-z])/, '');
@@ -99,16 +99,116 @@ function el(tag,text,cls) {
     if (cls) node.className=cls;
     return node;
 }
-function card(mask,entries,id,number) {
+const logKey='keyring.usage.v2';
+function historyRows(){
+    try {
+        const rows=JSON.parse(localStorage.getItem(logKey)||'[]');
+        return Array.isArray(rows)?rows.filter(r=>r && typeof r.id==='string' && Number.isFinite(r.at)):[];
+    } catch {return [];}
+}
+function recordUse({hash,mask,service,extension,profile='',preset='',operation='',selectedProfile='',selectedPreset=''}) {
+    if (!/^[0-9a-f]{64}$/.test(hash) || typeof mask!=='string' || mask.length!==4 || !extension || !service) return;
+    const row={id:prefix+hash,mask,service,extension,profile,preset,operation,selectedProfile,selectedPreset};
+    const same=r=>Object.keys(row).every(k=>row[k]===r[k]);
+    const next=historyRows().filter(r=>!same(r));
+    next.unshift({...row,at:Date.now()});
+    localStorage.setItem(logKey,JSON.stringify(next.slice(0,500)));
+}
+function currentSelection(){
+    const ctx=SillyTavern.getContext();
+    const cm=ctx.extensionSettings.connectionManager;
+    return {
+        selectedProfile:cm?.profiles?.find(p=>p.id===cm.selectedProfile)?.name||'',
+        selectedPreset:ctx.getPresetManager?.()?.getSelectedPresetName?.()||'',
+    };
+}
+function bindings(){
+    const ctx=SillyTavern.getContext();
+    const sources=[];
+    for(const p of ctx.extensionSettings.connectionManager?.profiles||[]){
+        sources.push({kind:'연결 프로필',name:p.name||'이름 없음',obj:p});
+    }
+    for(const api of ['openai','textgenerationwebui','kobold','novel']){
+        try {
+            const {presets,preset_names}=ctx.getPresetManager?.(api)?.getPresetList?.()||{};
+            for (const [n,index] of Object.entries(preset_names||{})) {
+                const array=Array.isArray(preset_names);
+                const obj=presets?.[array?n:index];
+                if(obj && typeof obj==='object') sources.push({kind:'프리셋',name:array?index:n,obj});
+            }
+        } catch { /* Older versions may not expose this preset manager. */ }
+    }
+    return sources;
+}
+function addBindings(groups,query) {
+    const refs=new Map();
+    for(const {kind,name,obj} of bindings()){
+        const label=kind+' · '+name;
+        const ref=obj['secret-id']||obj.secretId;
+        if(typeof ref==='string' && ref.trim()){
+            if(!refs.has(ref)) refs.set(ref,new Set());
+            refs.get(ref).add(label+(kind==='연결 프로필' && obj.preset?' → 지정 프리셋 '+obj.preset:''));
+        }
+        for(const [field,value] of Object.entries(obj)){
+            if(typeof value!=='string'||!keyField(field,['settings'],obj)) continue;
+            const key=value.trim();
+            if(key.length<8 || /[\s*•]/.test(key) || /^(https?:|\{\{|\$\{|undefined|null$)/i.test(key) || (query&&key!==query)) continue;
+            if(!groups.has(key)) groups.set(key,new Map());
+            groups.get(key).set(label,new Set([provider(['settings',field],obj,key)]));
+        }
+    }
+    return refs;
+}
+async function collect(query,stats){
+    const groups=inventory(query,stats);
+    const refs=addBindings(groups,query);
+    const rows=new Map();
+    let target=null;
+    try { if(query) target=await aliasId(query); } catch {}
+    for(const [key,entries] of groups){
+        let id=null;
+        try { id=await aliasId(key); } catch {}
+        rows.set(id||Symbol(),{id,mask:key.slice(-4),entries,uses:[]});
+    }
+    for(const use of historyRows()){
+        if(query && use.id!==target) continue;
+        if(!rows.has(use.id)) rows.set(use.id,{id:use.id,mask:use.mask,entries:new Map(),uses:[]});
+        rows.get(use.id).uses.push(use);
+    }
+    return {refs,items:[...rows.values()].sort((a,b)=>(b.uses[0]?.at||0)-(a.uses[0]?.at||0))};
+}
+function showUses(item,uses){
+    if(!uses.length){item.append(el('small','확인된 호출 이력 없음'));return;}
+    const fmt=at=>new Date(at).toLocaleString('ko-KR',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+    item.append(el('div','최근 성공 · '+fmt(uses[0].at),'kr-count'));
+    const details=el('details');
+    details.append(el('summary','이전 사용처 '+(uses.length-1)+'개'));
+    uses.forEach((u,i)=>{
+        const block=el('div',null,'kr-use');
+        block.append(el('b',[u.extension,u.operation].filter(Boolean).join(' · ')));
+        if(i) block.append(el('small',fmt(u.at)));
+        if(u.profile) block.append(el('small','사용 프로필 · '+u.profile));
+        if(u.preset) block.append(el('small','사용 프리셋 · '+u.preset));
+        if(u.selectedProfile||u.selectedPreset) block.append(el('small','호출 당시 선택 (사용 여부 미확인) · '+[u.selectedProfile&&'프로필 '+u.selectedProfile,u.selectedPreset&&'프리셋 '+u.selectedPreset].filter(Boolean).join(' / ')));
+        (i?details:item).append(block);
+    });
+    if(uses.length>1) item.append(details);
+}
+
+function card(mask,entries,id,number,uses=[]) {
     const item=el('article');
-    const services=[...new Set([...entries.values()].flatMap(set=>[...set]))].filter(x=>x!=='제공업체 미확인');
+    const services=[...new Set([...entries.values()].flatMap(set=>[...set]).concat(uses.map(u=>u.service)))].filter(x=>x!=='제공업체 미확인');
     const title=el('div',null,'kr-title');
     title.append(el('strong',services.join(' / ')||'제공업체 미확인'),el('code','••••'+mask));
-    const owners=[...entries.keys()].filter(x=>!x.startsWith('확장 미확인 · '));
+    const linked=[...entries.keys()].filter(x=>/^(연결 프로필|프리셋) · /.test(x));
+    const owners=[...entries.keys()].filter(x=>!x.startsWith('확장 미확인 · ')&&!linked.includes(x));
     const unknown=[...entries.keys()].filter(x=>x.startsWith('확장 미확인 · '));
     const list=el('ul');
     for (const owner of owners) list.append(el('li',owner));
-    item.append(title,el('div','등록된 확장 '+owners.length+'개','kr-count'),list);
+    item.append(title);
+    showUses(item,uses);
+    for (const link of linked) item.append(el('div','직접 등록 · '+link,'kr-line'));
+    if(owners.length) item.append(el('div','등록된 확장 '+owners.length+'개','kr-count'),list);
     if (unknown.length) {
         const other=el('details');
         other.append(el('summary','확장 미확인 설정 '+unknown.length+'개'));
@@ -158,12 +258,12 @@ function openKeyring() {
     const d=el('dialog');
     d.id='kr-dialog';
     d.innerHTML=`
-    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>1.0.2</small></b><button type="button" aria-label="닫기">×</button></header>
-    <p>같은 키를 등록한 확장을 묶어 표시해요. 제공업체는 추정값이며 실제 호출 여부는 추적하지 않아요.</p>
+    <header><b><i class="fa-solid fa-key"></i> 열쇠고리 <small>2.0.0</small></b><button type="button" aria-label="닫기">×</button></header>
+    <p>연동된 확장의 최근 성공 순입니다. 등록 정보와 호출 당시 선택은 실제 사용과 구분해요.</p>
     <div class="kr-row"><input class="text_pole" type="password" aria-label="API 키 검색" autocomplete="off" spellcheck="false" placeholder="API 키 전체를 붙여넣으세요"><button class="menu_button">검색</button><button class="menu_button">전체</button></div>
     <div role="status"></div><section></section>
-    <footer>별칭은 이 브라우저에만 저장돼요. 같은 주소를 쓰는 다른 사용자와 공유될 수 있어요. 서버 비밀 키와 메모리 전용 키는 조회할 수 없어요.</footer>`;
-    const [close,search,all]=d.querySelectorAll('button');
+    <footer>이력과 별칭은 이 브라우저에만 저장되며 같은 주소의 다른 사용자와 공유될 수 있어요. <button type="button" class="menu_button">이력 삭제</button></footer>`;
+    const [close,search,all,clearLog]=d.querySelectorAll('button');
     const input=d.querySelector('input'), results=d.querySelector('section'),status=d.querySelector('[role=status]');
     let run=0;
     async function render(filter) {
@@ -173,21 +273,27 @@ function openKeyring() {
         input.value='';
         if (filter&&!query) {status.textContent='검색할 키를 입력하세요.';return;}
         const stats={};
-        const groups=inventory(query,stats);
-        status.textContent=filter?(groups.size?'일치하는 키':'일치하는 설정이 없어요.'):'API 키별 조회 · '+groups.size+'개';
-        if (!groups.size) {
-            status.textContent=filter?'입력한 키와 일치하는 설정이 없어요.':'조회 가능한 키가 없어요.';
-            results.append(el('p','설정 묶음 '+stats.checked+'개 확인 · 키 후보 '+stats.fields+'개 · 비어 있거나 판별할 수 없는 값 '+stats.unavailable+'개'));
-            results.append(el('p',filter?'저장 위치가 다르거나 설정 이름과 확장 이름이 다르면 조회되지 않을 수 있어요.':'설치된 확장과 이름이 일치하는 설정은 필드 이름이 달라도 키 전체로 검색할 수 있어요.'));
-        }
-        let count=0;
-        for (const [key,entries] of groups) {
-            let id=null;
-            try {id=await aliasId(key);} catch {}
-            if (seq!==run || !d.open) return;
-            results.append(card(key.slice(-4),entries,id,++count));
+        const {items,refs}=await collect(query,stats);
+        if(seq!==run || !d.open) return;
+        status.textContent=filter?(items.length?'일치하는 키':'일치하는 이력 또는 등록 정보가 없어요.'):'API 키별 조회 · '+items.length+'개';
+        if(!items.length) results.append(el('p','확장 설정 묶음 '+stats.checked+'개 확인 · 연동 전 호출 및 서버 키 원문은 조회할 수 없어요.'));
+        items.forEach((r,i)=>results.append(card(r.mask,r.entries,r.id,i+1,r.uses)));
+        if(!filter && refs.size){
+            const panel=el('details');
+            panel.append(el('summary','서버 키 참조 '+refs.size+'개 · 원문 대조 불가'));
+            let n=0;
+            for(const [ref,labels] of refs){
+                const block=el('article');
+                const meta=Object.values(secretStore.secret_state||{}).flat().find(x=>x?.id===ref);
+                const suffix=typeof meta?.value==='string' && meta.value.length>=8?' · ••••'+meta.value.slice(-4):'';
+                block.append(el('strong','서버 키 '+(++n)+suffix));
+                for(const label of labels) block.append(el('div',label,'kr-line'));
+                panel.append(block);
+            }
+            results.append(panel);
         }
     }
+    clearLog.onclick=()=>{if(confirm('이 브라우저의 키 사용 이력을 모두 삭제할까요? 별칭은 유지됩니다.')){localStorage.removeItem(logKey);render(false);}};
     close.onclick=()=>d.close();
     search.onclick=()=>render(true);
     all.onclick=()=>render(false);
@@ -198,6 +304,7 @@ function openKeyring() {
     render(false);
 }
 jQuery(()=>{
+    window.STKeyringV2=Object.freeze({recordUse,currentSelection});
     if (document.getElementById('kr-open')) return;
     const btn=el('button',' 열쇠고리 · Keyring','menu_button');
     btn.id='kr-open';

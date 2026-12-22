@@ -691,3 +691,21 @@ jQuery(()=>{
     wrapper.querySelector('#kr-open-profiles').onclick=()=>openKeyring(true);
     document.getElementById('extensions_settings')?.append(wrapper);
 });
+
+
+/* Follow Korean Custom Fonts in both chat-only and global mode. */
+if (typeof MutationObserver !== 'undefined' && document.head) {
+    const syncKwcFamily = () => {
+        const style = document.getElementById('kwc-applied-style');
+        let family = '';
+        for (const rule of style?.sheet?.cssRules || []) {
+            family = rule.style?.getPropertyValue('font-family') || '';
+            if (family) break;
+        }
+        const root = document.documentElement.style;
+        if (family) root.setProperty('--kr-kwc-family', family);
+        else root.removeProperty('--kr-kwc-family');
+    };
+    new MutationObserver(syncKwcFamily).observe(document.head, {childList:true, subtree:true, characterData:true});
+    syncKwcFamily();
+}

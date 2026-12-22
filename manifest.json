@@ -1,7 +1,7 @@
 {
   "display_name": "Keyring",
   "author": "Keyring",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "loading_order": 99,
   "requires": [],
   "optional": [],

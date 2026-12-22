@@ -43,3 +43,9 @@
 #kr-dialog .kr-image{height:2.55em;width:2.55em;object-fit:contain;flex:none}
 #kr-dialog .kr-brand b{font-size:1.14em;letter-spacing:-.025em}
 #kr-dialog header button{min-width:36px;min-height:36px}
+
+/* Keep UI sizing and icon glyphs independent of the chat font. */
+:is(#kr-dialog,#kr-settings),
+:is(#kr-dialog,#kr-settings) :where(button,input,textarea,select,option,label,summary,small,span,div,article,section,header,footer,b,strong,p,pre,code,a):not([class*="fa-"]):not(.fa):not(.fas):not(.far):not(.fab):not([class*="material-"]):not([class*="icon-"]) {
+    font-family:var(--kr-kwc-family,var(--mainFontFamily,inherit)) !important;
+}
